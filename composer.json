@@ -23,6 +23,9 @@
         "mongdch/mon-log": "^1.0 || master-dev",
         "workerman/crontab": "^1.0"
     },
+    "suggest": {
+        "mongdch/mon-think-orm": "Required when using the Mysql task driver"
+    },
     "autoload": {
         "psr-4": {
             "gaia\\crontab\\": "src/"

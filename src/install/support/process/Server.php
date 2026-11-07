@@ -67,7 +67,10 @@ class Server implements ProcessInterface
      */
     public static function getProcessConfig(): array
     {
-        return Config::instance()->get('crontab.app.process.server', []);
+        $config = Config::instance()->get('crontab.app.process.server', []);
+        // 服务主进程承载任务池与业务锁，必须单进程运行，强制覆盖配置
+        $config['count'] = 1;
+        return $config;
     }
 
     /**

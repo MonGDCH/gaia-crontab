@@ -26,7 +26,7 @@ class ClearLogTask
     {
         $logPath = RUNTIME_PATH . '/log';
         $clearLog = $this->getClearLog();
-        Logger::instance()->channel()->info('Clear Befor ' . $clearLog . ' Log File Task Start');
+        Logger::instance()->channel()->info('Clear Before ' . $clearLog . ' Log File Task Start');
         $dir_iterator = new RecursiveDirectoryIterator($logPath, RecursiveDirectoryIterator::SKIP_DOTS | RecursiveDirectoryIterator::FOLLOW_SYMLINKS);
         $iterator = new RecursiveIteratorIterator($dir_iterator);
         /** @var RecursiveDirectoryIterator $iterator */
@@ -41,7 +41,7 @@ class ClearLogTask
                 File::removeFile($filePath);
             }
         }
-        Logger::instance()->channel()->info('Clear Befor ' . $clearLog . ' Log File Task End');
+        Logger::instance()->channel()->info('Clear Before ' . $clearLog . ' Log File Task End');
         return '清除' . $clearLog . '日前日志文件完成';
     }
 

@@ -7,6 +7,7 @@ namespace support\crontab\process;
 use Throwable;
 use mon\log\Logger;
 use mon\env\Config;
+use RuntimeException;
 use mon\thinkORM\ORM;
 use Workerman\Worker;
 use mon\util\Network;
@@ -74,14 +75,19 @@ class Task implements ProcessInterface
             return;
         }
         $event = json_decode($data, true);
+        // 报文校验，非法报文直接返回错误信息
+        if (!is_array($event) || !isset($event['type'])) {
+            $connection->send(json_encode(['code' => 0, 'msg' => '非法的请求报文'], JSON_UNESCAPED_UNICODE));
+            return;
+        }
         switch ($event['type']) {
             case $this->getType('class'):
                 // 类对象方法
-                $result = $this->classHandler($event['data']);
+                $result = $this->classHandler($event['data'] ?? []);
                 break;
             case $this->getType('http'):
                 // HTTP请求任务
-                $result = $this->httpHandler($event['data']);
+                $result = $this->httpHandler($event['data'] ?? []);
                 break;
             default:
                 $result = ['code' => 0, 'msg' => '未支持的异步处理任务类型'];
@@ -99,21 +105,57 @@ class Task implements ProcessInterface
      */
     protected function classHandler(array $class): array
     {
-        if (class_exists($class['class']) && method_exists($class['class'], $class['method'])) {
-            try {
-                $code = 1;
-                $params = $class['params'] ?? [];
-                $msg = Container::instance()->invokeMethod([$class['class'], $class['method']], [$params]);
-            } catch (Throwable $e) {
-                $code = 0;
-                $msg = 'Msg: ' . $e->getMessage() . ' , File: ' . $e->getFile() . ' , Line: ' . $e->getLine();
-            }
-        } else {
+        $className = is_string($class['class'] ?? null) ? $class['class'] : '';
+        $method = is_string($class['method'] ?? null) ? $class['method'] : '';
+        if ($className === '' || !class_exists($className) || !method_exists($className, $method)) {
+            return ['code' => 0, 'msg' => '对象或方法不存在'];
+        }
+
+        // 任务对象命名空间白名单校验，限制任务只能调用配置前缀下的类方法
+        $prefix = (string) Config::instance()->get('crontab.app.class_prefix', 'app\\crontab\\');
+        if ($prefix !== '' && strpos($className, $prefix) !== 0) {
+            return ['code' => 0, 'msg' => '不允许执行的任务对象: ' . $className];
+        }
+
+        try {
+            $code = 1;
+            $params = $class['params'] ?? [];
+            $timeout = (int) Config::instance()->get('crontab.app.class_timeout', 300);
+            $msg = $this->invokeTask([$className, $method], [$params], $timeout);
+        } catch (Throwable $e) {
             $code = 0;
-            $msg = "对象或方法不存在";
+            $msg = 'Msg: ' . $e->getMessage() . ' , File: ' . $e->getFile() . ' , Line: ' . $e->getLine();
         }
 
         return ['code' => $code, 'msg' => $msg];
+    }
+
+    /**
+     * 调用任务方法，支持超时中断
+     *
+     * @param array  $callback 任务回调，eg: [类名, 方法名]
+     * @param array  $params   任务参数
+     * @param integer $timeout 超时时间（秒），0则不限制，仅在安装pcntl扩展的环境下生效
+     * @return mixed
+     */
+    protected function invokeTask(array $callback, array $params, int $timeout)
+    {
+        if ($timeout <= 0 || !function_exists('pcntl_alarm')) {
+            return Container::instance()->invokeMethod($callback, $params);
+        }
+
+        // 注册SIGALRM超时中断，执行结束恢复默认处理，避免影响其他信号
+        pcntl_async_signals(true);
+        pcntl_signal(SIGALRM, function () {
+            throw new RuntimeException('Task execution timeout');
+        });
+        pcntl_alarm($timeout);
+        try {
+            return Container::instance()->invokeMethod($callback, $params);
+        } finally {
+            pcntl_alarm(0);
+            pcntl_signal(SIGALRM, SIG_DFL);
+        }
     }
 
     /**

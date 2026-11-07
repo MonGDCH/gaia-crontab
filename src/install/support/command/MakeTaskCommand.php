@@ -67,7 +67,7 @@ class %s
      */
     public function handler()
     {
-        return '%s Task runing';
+        return '%s Task running';
     }
 }
 TPL;
@@ -75,14 +75,15 @@ TPL;
     /**
      * 执行指令
      *
-     * @param  Input  $in  输入实例
-     * @param  Output $out 输出实例
-     * @return mixed
+     * @param  Input  $input 输入实例
+     * @param  Output $output 输出实例
+     * @return integer  exit状态码
      */
     public function execute(Input $input, Output $output)
     {
         $args = $input->getArgs();
         $now = date('Y-m-d');
+        $fail = false;
         foreach ($args as $name) {
             $class = ucfirst($name);
             $className = $class . 'Task';
@@ -90,16 +91,19 @@ TPL;
             $path = APP_PATH . DIRECTORY_SEPARATOR . 'crontab' . DIRECTORY_SEPARATOR . $className . '.php';
             if (file_exists($path)) {
                 $output->write("Task `{$name}` file exists!");
-                return;
+                continue;
             }
             $content = sprintf($this->cmd_tpl, $name, $class, $now, $className, $name);
             $save = File::createFile($content, $path, false);
-            if (!$save) {
-                $output->write("Make {$name} Task file faild!");
+            if ($save === false) {
+                $output->write("Make {$name} Task file failed!");
+                $fail = true;
                 continue;
             }
 
             $output->write("Make {$name} Task success!");
         }
+
+        return $fail ? 1 : 0;
     }
 }

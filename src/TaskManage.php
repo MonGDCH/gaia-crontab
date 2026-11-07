@@ -7,6 +7,7 @@ namespace gaia\crontab;
 use mon\env\Config;
 use mon\util\Instance;
 use gaia\crontab\driver\Job;
+use InvalidArgumentException;
 
 /**
  * 任务管理器
@@ -32,6 +33,10 @@ class TaskManage implements TaskInterface
     {
         // 获取任务驱动对象，默认 Job 驱动
         $driver = Config::instance()->get('crontab.app.driver', Job::class);
+        // 校验驱动合法性，避免运行期调用到未实现接口的驱动
+        if (!is_string($driver) || !is_a($driver, TaskInterface::class, true)) {
+            throw new InvalidArgumentException('Crontab task driver must be a class name implements ' . TaskInterface::class);
+        }
         $this->driver = new $driver();
     }
 

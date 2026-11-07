@@ -10,6 +10,10 @@
 return [
     // 定时任务驱动对象
     'driver'        => \gaia\crontab\driver\Job::class,
+    // 类方法任务对象命名空间白名单，空则不限制
+    'class_prefix'  => '',
+    // 类方法任务执行超时时间（秒），0则不限制，仅在安装pcntl扩展的环境下生效
+    'class_timeout' => 0,
     // 业务锁缓存前缀
     'lock_prefix'   => 'mon_crontab_',
     // 业务锁缓存时间

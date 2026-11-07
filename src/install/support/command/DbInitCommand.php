@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS `{$logTable}` (
   `params` varchar(2000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '任务调用参数',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建日期',
   PRIMARY KEY (`id`) USING BTREE,
-  KEY `crontab_id` (`crontab_id`) USING BTREE
+  KEY `idx_crontab_id_create_time` (`crontab_id`, `create_time`) USING BTREE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='定时器任务执行日志表';
 SQL;
         // 建表

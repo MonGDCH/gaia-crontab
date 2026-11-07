@@ -95,7 +95,8 @@ class Mysql implements TaskInterface
             'status' => $this->getStatus('disable'),
             'update_time' => $this->getTime()
         ]);
-        if (!$save) {
+        // update返回0表示数据无变化（如任务已被处理），仅查询异常时记错误日志
+        if ($save === false) {
             Logger::instance()->channel()->error('Save crontab task singleton info error');
             return false;
         }
@@ -116,7 +117,8 @@ class Mysql implements TaskInterface
             'last_running_time' => $running_time,
             'update_time' => $this->getTime()
         ])->inc('running_times', $times)->update();
-        if (!$save) {
+        // update返回0表示数据无变化，仅查询异常时记错误日志
+        if ($save === false) {
             Logger::instance()->channel()->error('Save crontab task running info error');
             return false;
         }
@@ -154,18 +156,21 @@ class Mysql implements TaskInterface
             return false;
         }
 
+        // 截断超长字段，避免超出表字段长度导致写入失败
+        $result = mb_substr((string) ($log['result'] ?? ''), 0, 2000);
+        $params = mb_substr((string) ($log['params'] ?? ''), 0, 2000);
         $save = Db::table($this->log)->insert([
             'crontab_id'    => $log['crontab_id'],
             'run_time'      => $log['run_time'],
             'running_time'  => $log['running_time'],
             'status'        => $log['status'],
-            'result'        => $log['result'],
+            'result'        => $result,
             'target'        => $log['target'],
-            'params'        => $log['params'],
+            'params'        => $params,
             'create_time'   => $this->getTime()
         ]);
-        if (!$save) {
-            Logger::instance()->channel()->error('Record crontab task log faild');
+        if ($save === false) {
+            Logger::instance()->channel()->error('Record crontab task log failed');
             return false;
         }
 
@@ -175,7 +180,7 @@ class Mysql implements TaskInterface
     /**
      * 获取时间
      *
-     * @return void
+     * @return integer|string
      */
     protected function getTime()
     {
