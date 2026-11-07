@@ -60,8 +60,9 @@ class Job implements TaskInterface
     public function getTask($id): array
     {
         $job = $this->job[$id] ?? [];
-        if (!$job) {
-            return $job;
+        // 与 Mysql 驱动行为保持一致，仅启用状态的任务可被获取加载
+        if (!$job || ($job['status'] ?? null) != $this->getStatus('enable')) {
+            return [];
         }
 
         $job['id'] = $id;

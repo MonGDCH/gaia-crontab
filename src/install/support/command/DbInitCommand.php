@@ -48,8 +48,12 @@ class DbInitCommand extends Command
      */
     public function execute(Input $in, Output $out)
     {
+        // 表名从配置读取，保证与任务驱动读写的表一致；过滤非法字符防止SQL拼接问题
+        $taskTable = preg_replace('/[^\w]/', '', (string) Config::instance()->get('crontab.task_table', 'crontab'));
+        $logTable = preg_replace('/[^\w]/', '', (string) Config::instance()->get('crontab.log_table', 'crontab_log'));
+
         $contabSql = <<<SQL
-CREATE TABLE IF NOT EXISTS `crontab` (
+CREATE TABLE IF NOT EXISTS `{$taskTable}` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
   `title` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '任务标题',
   `type` tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '任务类型: 0-class, 1-http',
@@ -68,7 +72,7 @@ CREATE TABLE IF NOT EXISTS `crontab` (
 SQL;
 
         $logSql = <<<SQL
-CREATE TABLE IF NOT EXISTS `crontab_log` (
+CREATE TABLE IF NOT EXISTS `{$logTable}` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
   `crontab_id` int(11) unsigned NOT NULL COMMENT '任务id',
   `running_time` float unsigned NOT NULL COMMENT '执行所用时间',

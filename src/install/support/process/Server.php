@@ -8,6 +8,7 @@ use Throwable;
 use mon\util\OS;
 use mon\log\Logger;
 use mon\env\Config;
+use Workerman\Timer;
 use mon\thinkORM\ORM;
 use Workerman\Worker;
 use gaia\ProcessTrait;
@@ -80,8 +81,6 @@ class Server implements ProcessInterface
         // 配置信息
         $this->lock_expires = Config::instance()->get('crontab.app.lock_expire', 600);
         $this->lock_prefix = Config::instance()->get('crontab.app.lock_prefix', 'mon_crontab_');
-        // 清除原业务锁
-        $this->deleteLock();
         // 日志通道初始化
         $log_channel = Config::instance()->get('crontab.app.log.channel', 'crontab');
         $log_config = Config::instance()->get('crontab.app.log.config', []);
@@ -98,6 +97,15 @@ class Server implements ProcessInterface
         foreach ($taskList as $item) {
             $this->runTask($item['id']);
         }
+
+        // 定期续期服务锁：进程长期运行时避免锁过期后被其他实例重复加载任务
+        // 锁均带 EX TTL，异常残留的锁会自动过期，无需启动时批量删除（多机部署下批量删除会误删其他实例的锁）
+        $renewInterval = max(1, (int) ($this->lock_expires / 2));
+        Timer::add($renewInterval, function () {
+            foreach ($this->pool as $item) {
+                $this->renewServerLock($item);
+            }
+        });
     }
 
     /**
@@ -184,7 +192,7 @@ class Server implements ProcessInterface
     protected function runTask($id)
     {
         $data = TaskManage::instance()->getTask($id);
-        if ($data && $this->decorateRunnable($data)) {
+        if ($data && $this->runOnOneServer($data)) {
             $classKey = $this->getType('class');
             $httpKey = $this->getType('http');
             // 处理定时任务
@@ -229,13 +237,19 @@ class Server implements ProcessInterface
                             break;
                     }
 
+                    // 触发时获取任务锁，保证任务同一时刻只会被一个实例执行
+                    if (!$this->runInSingleton($data)) {
+                        Logger::instance()->channel()->info('Task[' . $data['id'] . '] ' . $data['title'] . ' is running on another server, skip');
+                        return;
+                    }
+
                     try {
-                        // 异步处理任务
+                        // 异步处理任务，任务锁在投递结果返回后释放
                         $sendData = ['type' => $data['type'], 'data' => $deliveryData];
                         $this->delivery($sendData, $data);
                     } catch (Throwable $e) {
-                        throw $e;
-                    } finally {
+                        // 投递失败仅记录日志并释放任务锁，不向外抛出异常，避免中断定时器
+                        Logger::instance()->channel()->error('Delivery crontab task error: ' . $e->getMessage());
                         RedisService::instance()->delete($this->getTaskLockName($data));
                     }
                     // 处理单次运行
@@ -277,14 +291,20 @@ class Server implements ProcessInterface
     {
         $startTime = microtime(true);
         $now = date('Y-m-d H:i:s', time());
+        $lockName = $this->getTaskLockName($task);
+        // 是否已处理，避免 onError/onClose 重复处理
+        $handled = false;
         $conn = new AsyncTcpConnection(Config::instance()->get('crontab.app.process.task.listen'));
         $conn->onConnect = function (AsyncTcpConnection $conn) use ($data) {
             $conn->send(json_encode($data, JSON_UNESCAPED_UNICODE));
         };
-        $conn->onMessage = function (AsyncTcpConnection $conn, $result) use ($startTime, $task, $now) {
+        $conn->onMessage = function (AsyncTcpConnection $conn, $result) use ($startTime, $task, $now, $lockName, &$handled) {
+            $handled = true;
             $endTime = microtime(true);
             // 断开链接
             $conn->close();
+            // 任务执行完成，释放任务锁
+            RedisService::instance()->delete($lockName);
             // 异步处理响应结果
             Logger::instance()->channel()->info($result);
             // 记录运行日志
@@ -308,7 +328,50 @@ class Server implements ProcessInterface
                 'params'        => $task['params'] ? json_encode($task['params'], JSON_UNESCAPED_UNICODE) : ''
             ]);
         };
+        $conn->onError = function (AsyncTcpConnection $conn, $code, $msg) use ($startTime, $task, $now, $lockName, &$handled) {
+            if ($handled) {
+                return;
+            }
+            $handled = true;
+            $conn->close();
+            // 投递失败，释放任务锁并记录失败日志，避免任务静默丢失
+            RedisService::instance()->delete($lockName);
+            Logger::instance()->channel()->error('Delivery crontab task failed, code: ' . $code . ', msg: ' . $msg);
+            $this->recordFailLog($task, $now, $startTime, 'Delivery error: ' . $msg);
+        };
+        $conn->onClose = function (AsyncTcpConnection $conn) use ($startTime, $task, $now, $lockName, &$handled) {
+            if ($handled) {
+                return;
+            }
+            $handled = true;
+            // 未收到响应即断开，任务结果未知，释放任务锁并记录失败日志
+            RedisService::instance()->delete($lockName);
+            Logger::instance()->channel()->error('Delivery crontab task closed without response');
+            $this->recordFailLog($task, $now, $startTime, 'Task process closed without response');
+        };
         $conn->connect();
+    }
+
+    /**
+     * 记录任务投递失败日志
+     *
+     * @param array  $task      任务信息
+     * @param string $runTime   任务触发时间
+     * @param float  $startTime 投递开始时间
+     * @param string $result    失败描述
+     * @return void
+     */
+    protected function recordFailLog(array $task, string $runTime, float $startTime, string $result): void
+    {
+        TaskManage::instance()->recordTaskLog([
+            'crontab_id'    => $task['id'],
+            'running_time'  => round(microtime(true) - $startTime, 6),
+            'run_time'      => $runTime,
+            'status'        => 0,
+            'result'        => $result,
+            'target'        => $task['target'],
+            'params'        => $task['params'] ? json_encode($task['params'], JSON_UNESCAPED_UNICODE) : ''
+        ]);
     }
 
     /**
@@ -328,32 +391,30 @@ class Server implements ProcessInterface
     }
 
     /**
-     * 删除执行任务的key
+     * 续期服务锁，锁丢失时尝试重新持有
      *
+     * @param array $crontab
      * @return void
      */
-    protected function deleteLock()
+    protected function renewServerLock(array $crontab): void
     {
-        $keys = RedisService::instance()->keys($this->lock_prefix . '*');
-        RedisService::instance()->delete($keys);
-    }
-
-    /**
-     * 处理单一服务运行
-     * 
-     * @param array $crontab
-     * @return boolean
-     */
-    protected function decorateRunnable(array $crontab): bool
-    {
-        if ($this->runInSingleton($crontab) && $this->runOnOneServer($crontab)) {
-            return true;
+        $lockName = $this->getServerLockName($crontab);
+        $identity = $this->getServerIdentity();
+        $redis = RedisService::instance();
+        if ($redis->get($lockName) === $identity) {
+            // 仍是本实例持有时续期
+            if (method_exists($redis, 'expire')) {
+                $redis->expire($lockName, $this->lock_expires);
+            }
+            return;
         }
-        return false;
+
+        // 锁已过期或被误删，尝试重新持有；持有失败说明其他实例已接管，等待触发时的任务锁兜底
+        $redis->set($lockName, $identity, ['NX', 'EX' => $this->lock_expires]);
     }
 
     /**
-     * 解决任务的并发执行问题，服务实例永远只会同时运行1个
+     * 处理单一服务运行，服务实例永远只会同时加载运行1个
      *
      * @param array $crontab
      * @return boolean
@@ -361,17 +422,17 @@ class Server implements ProcessInterface
     protected function runOnOneServer(array $crontab): bool
     {
         $lockName = $this->getServerLockName($crontab);
-        $macAddress = OS::getMac();
-        $result = RedisService::instance()->set($lockName, $macAddress, ['NX', 'EX' => $this->lock_expires]);
+        $identity = $this->getServerIdentity();
+        $result = RedisService::instance()->set($lockName, $identity, ['NX', 'EX' => $this->lock_expires]);
         if ($result) {
             return true;
         }
 
-        return RedisService::instance()->get($lockName) === $macAddress;
+        return RedisService::instance()->get($lockName) === $identity;
     }
 
     /**
-     * 解决任务的并发执行问题，任务永远只会同时运行 1 个
+     * 解决任务的并发执行问题，任务每次触发时只会被一个实例执行
      *
      * @param array $crontab
      * @return bool
@@ -384,6 +445,24 @@ class Server implements ProcessInterface
         }
 
         return true;
+    }
+
+    /**
+     * 获取服务实例身份标识
+     *
+     * @return string
+     */
+    protected function getServerIdentity(): string
+    {
+        try {
+            $mac = OS::getMac();
+            if ($mac !== '') {
+                return $mac;
+            }
+        } catch (Throwable $e) {
+            // exec被禁用或获取失败时降级为主机名标识
+        }
+        return 'host_' . sha1((string) gethostname());
     }
 
     /**
