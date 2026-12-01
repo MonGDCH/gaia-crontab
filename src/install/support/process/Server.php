@@ -200,8 +200,14 @@ class Server implements ProcessInterface
             $httpKey = $this->getType('http');
             // 处理定时任务
             if (in_array($data['type'], [$classKey, $httpKey])) {
-                // 创建定时任务
-                $crontab = new Crontab($data['rule'], function () use ($data, $classKey, $httpKey) {
+                // 创建定时任务，引用自身实例，用于识别已销毁任务残留的定时器回调
+                $crontab = null;
+                $crontab = new Crontab($data['rule'], function () use ($data, $classKey, $httpKey, &$crontab) {
+                    // 任务已被销毁（单次任务执行完成、重载、禁用）时，忽略本分钟内已排队的残留回调
+                    if (!isset($this->pool[$data['id']]) || $this->pool[$data['id']]['crontab'] !== $crontab) {
+                        return;
+                    }
+
                     $time = date('Y-m-d H:i:s', time());
 
                     // 获取投递任务信息

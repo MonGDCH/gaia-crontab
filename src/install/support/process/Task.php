@@ -112,7 +112,7 @@ class Task implements ProcessInterface
         }
 
         // 任务对象命名空间白名单校验，限制任务只能调用配置前缀下的类方法
-        $prefix = (string) Config::instance()->get('crontab.app.class_prefix', 'app\\crontab\\');
+        $prefix = (string) Config::instance()->get('crontab.app.class_prefix', '\\app\\crontab\\');
         if ($prefix !== '' && strpos($className, $prefix) !== 0) {
             return ['code' => 0, 'msg' => '不允许执行的任务对象: ' . $className];
         }
