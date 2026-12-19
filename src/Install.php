@@ -24,9 +24,7 @@ class Install
      *
      * @var array
      */
-    protected static $file_relation = [
-        'install/crontab.php'   => 'bin/crontab.php'
-    ];
+    protected static $file_relation = [];
 
     /**
      * 移动的文件夹

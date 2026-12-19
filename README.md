@@ -16,7 +16,21 @@
 
 composer require mongdch/gaia-crontab
 
+```
+
+发布插件文件（命令支持）：
+
+```bash
+
 php gaia vendor:publish gaia\crontab
+
+```
+
+发布定时任务启动入口到 `bin/crontab.php`：
+
+```bash
+
+php gaia crontab:bin
 
 ```
 
